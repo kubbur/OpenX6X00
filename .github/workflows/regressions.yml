@@ -13,7 +13,9 @@ permissions:
 jobs:
   database-tests:
     name: Band cache and QSO log
-    runs-on: ubuntu-22.04
+    # The real band query uses FULL OUTER JOIN (SQLite >= 3.39).
+    # Ubuntu 22.04 supplies 3.37; keep the image builder on 22.04 separately.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:

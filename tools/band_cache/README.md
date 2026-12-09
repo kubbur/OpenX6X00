@@ -1,7 +1,9 @@
 # Band lookup regression test
 
 Run `make -C tools/band_cache` from the repository root. This needs a C++17
-compiler, SQLite development headers/library and the initialized LVGL submodule.
+compiler, SQLite >= 3.39.0 development headers/library and the initialized LVGL submodule.
+The real band query uses `FULL OUTER JOIN`, added in SQLite 3.39.0. Ubuntu 22.04's
+SQLite 3.37 is too old; the regression workflow uses Ubuntu 24.04.
 It uses the real `src/cfg/db.cpp` and `sql/params.sql` with an in-memory database;
 no radio hardware or saved settings are accessed.
 

@@ -431,7 +431,7 @@ locally and their files attached by hand).
 
 The host tests also run on pushes to `develop` and on pull requests via
 `.github/workflows/regressions.yml`. To run them from a fresh checkout,
-initialize the LVGL submodule and install a C/C++ compiler, make, SQLite
+initialize the LVGL submodule and install a C/C++ compiler, make, SQLite >= 3.39.0
 development files, Python 3 and Bottle 0.12.23 (the pinned Buildroot version).
 Run `make -C tools/band_cache test` and
 `make -C tools/qso_log test BOTTLE=/absolute/path/to/directory/containing/bottle.py`.

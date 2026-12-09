@@ -62,6 +62,11 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "Usage: %s path/to/sql/params.sql\n", argv[0]);
         return 2;
     }
+    if (sqlite3_libversion_number() < 3039000) {
+        std::fprintf(stderr, "Band lookup needs SQLite >= 3.39.0 for FULL OUTER JOIN; found %s\n",
+                     sqlite3_libversion());
+        return 2;
+    }
     std::ifstream input(argv[1]);
     std::string schema((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     if (schema.empty() || sqlite3_open(":memory:", &db) != SQLITE_OK || !sql(schema.c_str()) ||
