@@ -1,0 +1,48 @@
+name: Firmware regression tests
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  database-tests:
+    name: Band cache and QSO log
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout source and LVGL headers
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - name: Install host test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libsqlite3-dev python3-pip
+          # Match the Bottle version in the pinned Buildroot 2023.02.11 tree.
+          python3 -m pip install --disable-pip-version-check --target "$RUNNER_TEMP/qso-python" 'bottle==0.12.23'
+          mkdir -p build/regression
+
+      - name: Band cache regression tests
+        run: make -C tools/band_cache test 2>&1 | tee build/regression/band-cache.log
+
+      - name: QSO database and web regression tests
+        run: make -C tools/qso_log test BOTTLE="$RUNNER_TEMP/qso-python" 2>&1 | tee build/regression/qso-log.log
+
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: regression-logs-${{ github.sha }}
+          path: build/regression/*.log
+          retention-days: 14

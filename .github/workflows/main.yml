@@ -3,34 +3,73 @@
 # built from the checkout instead of upstream. buildroot/local-build.sh does the patching and
 # the build, here as in the container at home.
 name: Build image
+run-name: "Build ${{ inputs.model || 'x6200' }} image from ${{ github.ref_name }}"
 
 # By hand only (Actions > Build image > Run workflow): releases are built
 # locally and the images attached by hand; building on every tag only made a
 # second copy, took 2 hours and failed now and then.
 on:
   workflow_dispatch:
+    inputs:
+      model:
+        description: Radio to build (X2 is x6200)
+        required: true
+        default: x6200
+        type: choice
+        options:
+          - x6200
+          - x6100
+          - both
 
 # Write access for the Release step (the default token is read-only)
 permissions:
   contents: write
 
 jobs:
+  regressions:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/regressions.yml
+
+  select-target:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - name: Select pinned build trees
+        id: select
+        env:
+          X6CI_TARGET: ${{ inputs.model || 'x6200' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          # Keep complete rows together: unmatched matrix.include rows would
+          # otherwise add the unselected radio back to the build.
+          # Pins verified for v0.3.14 on 2026-12-04.
+          targets = [
+              {"model": "x6100", "tree": "AetherX6100Buildroot",
+               "tree_ref": "273083c94bbfd23325b6cbd2c296746202caf533", "out": "OpenX6X00-x6100"},
+              {"model": "x6200", "tree": "AetherX6200Buildroot",
+               "tree_ref": "aa1c7a57e8dc812dacfae2484568f1a5a426342e", "out": "OpenX6X00-x6200"},
+          ]
+          model = os.environ["X6CI_TARGET"]
+          if model not in ("x6100", "x6200", "both"):
+              raise SystemExit("model must be x6100, x6200 or both")
+          selected = [row for row in targets if model == "both" or row["model"] == model]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write("matrix=" + json.dumps({"include": selected}, separators=(",", ":")) + "\n")
+          PY
+
   build:
+    needs: [regressions, select-target]
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
-      matrix:
-        # tree_ref: the fork's commit the image is built from, pinned, so a push to a fork changes no build
-        # until the pin here moves (both are the forks' heads as verified for v0.3.14 on 2026-12-04)
-        include:
-          - model: x6100
-            tree: AetherX6100Buildroot
-            tree_ref: 273083c94bbfd23325b6cbd2c296746202caf533
-            out: OpenX6X00-x6100
-          - model: x6200
-            tree: AetherX6200Buildroot
-            tree_ref: aa1c7a57e8dc812dacfae2484568f1a5a426342e
-            out: OpenX6X00-x6200
+      matrix: ${{ fromJSON(needs.select-target.outputs.matrix) }}
     defaults:
       run:
         shell: bash
@@ -46,9 +85,9 @@ jobs:
       run: |
         export LC_ALL=C
         ref="${GITHUB_REF_NAME//[!a-zA-Z0-9._-]/-}"
-        stem="$X6CI_OUT-${ref:-ref}"
-        # Leave room for -sdcard.img.zip within the 255-byte filename limit.
-        stem="${stem:0:240}"
+        # Preserve the source SHA and leave room for suffixes on long branch names.
+        ref="${ref:0:160}"
+        stem="$X6CI_OUT-${ref:-ref}-${GITHUB_SHA:0:12}"
         img="$stem-sdcard.img"
         archive="$img.zip"
         bundle="$stem-update.tar.gz"
@@ -58,6 +97,8 @@ jobs:
           echo "X6CI_BUNDLE=$bundle"
           echo "X6CI_ZIP_PATH=$X6CI_IMAGES/$archive"
           echo "X6CI_BUNDLE_PATH=$X6CI_IMAGES/$bundle"
+          echo "X6CI_METADATA_PATH=$X6CI_IMAGES/$stem-build.json"
+          echo "X6CI_CHECKSUMS_PATH=$X6CI_IMAGES/$stem-SHA256SUMS"
         } >> "$GITHUB_ENV"
 
     # A full buildroot build needs more room than the runner leaves free:
@@ -80,6 +121,7 @@ jobs:
     - name: Checkout GUI
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
+        ref: ${{ github.sha }}
         submodules: true
         path: x6100_gui
 
@@ -151,7 +193,7 @@ jobs:
         path: ~/.buildroot-ccache
         key: ${{ runner.os }}-${{ matrix.model }}-ccache-${{ steps.ccache_cache_timestamp.outputs.timestamp }}
 
-    # The release names: <out>-<ref>-sdcard.img.zip and <out>-<ref>-update.tar.gz (the script
+    # The release names: <out>-<ref>-<sha12>-sdcard.img.zip and <out>-<ref>-<sha12>-update.tar.gz (the script
     # named the bundle after the version in src/main.h)
     - name: Name the image and the bundle
       run: |
@@ -200,20 +242,76 @@ jobs:
         fi
         echo "::warning::$X6CI_BUNDLE: $problem: radios refuse it (let through: $GITHUB_REPOSITORY $GITHUB_REF is not a release build)"
 
+    - name: Record source revisions and artifact checksums
+      env:
+        X6CI_MODEL: ${{ matrix.model }}
+        X6CI_TREE: ${{ matrix.tree }}
+        X6CI_TREE_REF: ${{ matrix.tree_ref }}
+      run: |
+        python3 - <<'PY'
+        import datetime
+        import hashlib
+        import json
+        import os
+        from pathlib import Path
+        import subprocess
+
+        def git(directory, *args):
+            return subprocess.check_output(["git", "-C", directory, *args], text=True).strip()
+
+        gui_sha = git("x6100_gui", "rev-parse", "HEAD")
+        tree_sha = git(os.environ["X6CI_TREE"], "rev-parse", "HEAD")
+        if gui_sha != os.environ["GITHUB_SHA"] or tree_sha != os.environ["X6CI_TREE_REF"]:
+            raise SystemExit("checked-out source does not match the requested commit")
+        checksums = {}
+        for variable in ("X6CI_ZIP_PATH", "X6CI_BUNDLE_PATH"):
+            path = Path(os.environ[variable])
+            digest = hashlib.sha256()
+            with path.open("rb") as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            checksums[path.name] = digest.hexdigest()
+        metadata = {
+            "model": os.environ["X6CI_MODEL"],
+            "built_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "gui_repository": os.environ["GITHUB_REPOSITORY"],
+            "gui_commit": gui_sha,
+            "gui_submodules": git("x6100_gui", "submodule", "status", "--recursive").splitlines(),
+            "buildroot_repository": "Guru-RF/" + os.environ["X6CI_TREE"],
+            "buildroot_base_commit": tree_sha,
+            "buildroot_submodules": git(os.environ["X6CI_TREE"], "submodule", "status", "--recursive").splitlines(),
+            "build_script": "buildroot/local-build.sh at gui_commit (modifies the Buildroot base tree)",
+            "run_url": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+            "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+            "sha256": checksums,
+        }
+        Path(os.environ["X6CI_METADATA_PATH"]).write_text(json.dumps(metadata, indent=2) + "\n")
+        Path(os.environ["X6CI_CHECKSUMS_PATH"]).write_text("".join(
+            f"{digest}  {name}\n" for name, digest in checksums.items()))
+        PY
+
     # Always keep the image and the bundle as workflow artifacts: branch runs have no
     # release to attach to, and on a tag they survive a failed Release step.
     - name: Upload image
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: ${{ env.X6CI_ZIP }}
-        path: ${{ env.X6CI_ZIP_PATH }}
+        path: |
+          ${{ env.X6CI_ZIP_PATH }}
+          ${{ env.X6CI_METADATA_PATH }}
+          ${{ env.X6CI_CHECKSUMS_PATH }}
+        if-no-files-found: error
         retention-days: 30
 
     - name: Upload update bundle
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: ${{ env.X6CI_BUNDLE }}
-        path: ${{ env.X6CI_BUNDLE_PATH }}
+        path: |
+          ${{ env.X6CI_BUNDLE_PATH }}
+          ${{ env.X6CI_METADATA_PATH }}
+          ${{ env.X6CI_CHECKSUMS_PATH }}
+        if-no-files-found: error
         retention-days: 30
 
     # On a tag: GitHub release with the image and the update bundle (what radios look for)
@@ -224,3 +322,5 @@ jobs:
         files: |
           ${{ env.X6CI_ZIP_PATH }}
           ${{ env.X6CI_BUNDLE_PATH }}
+          ${{ env.X6CI_METADATA_PATH }}
+          ${{ env.X6CI_CHECKSUMS_PATH }}

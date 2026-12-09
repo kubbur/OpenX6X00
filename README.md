@@ -414,11 +414,35 @@ release tarball is checked against its SHA-256; when ftp.denx.de doesn't answer,
 the script makes it from U-Boot's tag on GitHub (the tar inside is the
 release's, and bzip2 gives back the release tarball). The GitHub
 Actions workflow (`.github/workflows/main.yml`, *Build image*, run by hand,
-about two hours, both radios side by side) runs that script and uploads
-`OpenX6X00-x6100-<ref>-sdcard.img.zip` and `OpenX6X00-x6200-<ref>-sdcard.img.zip`
-with their bundles as workflow artifacts; run on a tag, it also attaches them
-to that release (the releases since v0.2.2 were built locally and their files
-attached by hand). Locally, the same build runs in a container: clone the
+about two hours) runs that script. Select the branch to build (`develop` for
+this fork's integrated work) and the model: `x6200` (X2, the default), `x6100`,
+or `both`. It first runs the band-cache and QSO database/web regression tests,
+then builds only the selected radio(s). The build uses the GUI commit selected
+when the run starts and the pinned Buildroot commits in the workflow.
+
+The run's **Artifacts** section contains
+`OpenX6X00-<model>-<ref>-<sha12>-sdcard.img.zip` and the matching update bundle.
+Each artifact includes a `-build.json` file recording the full source revisions,
+submodules and run URL, plus `-SHA256SUMS` for the image ZIP and update bundle.
+If you download only one artifact, verify just that file's entry in the checksum list.
+Artifacts expire after 30 days; download any image you intend to test. A tag run
+also attaches the files to that release (the releases since v0.2.2 were built
+locally and their files attached by hand).
+
+The host tests also run on pushes to `develop` and on pull requests via
+`.github/workflows/regressions.yml`. To run them from a fresh checkout,
+initialize the LVGL submodule and install a C/C++ compiler, make, SQLite
+development files, Python 3 and Bottle 0.12.23 (the pinned Buildroot version).
+Run `make -C tools/band_cache test` and
+`make -C tools/qso_log test BOTTLE=/absolute/path/to/directory/containing/bottle.py`.
+The latter command runs both the C tests and the web tests; it does not need a
+previously built Buildroot tree when `BOTTLE` is supplied.
+
+A passing host test or image build does not validate boot, controls, receive,
+transmit, or recovery on a radio. A fork can build an SD image without an update
+signing key; an unsigned update bundle is still refused by the ordinary updater.
+
+Locally, the same image build runs in a container: clone the
 buildroot tree with its submodule (`git clone --recurse-submodules
 https://github.com/Guru-RF/AetherX6100Buildroot`) next to this repository
 (itself cloned with `--recurse-submodules`), then, from this repository's
